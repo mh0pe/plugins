@@ -42,15 +42,26 @@ This workflow is hybrid:
 5. Run the most relevant checks available if they have not already been run.
    - If checks fail due to missing dependencies or tools, install what is needed and rerun once.
 6. Push with tracking: `git push -u origin $(git branch --show-current)`.
-7. Open a draft PR.
-   - Prefer the GitHub app from this plugin for PR creation after the push succeeds.
-   - Derive `repository_full_name` from the remote, for example by normalizing `git remote get-url origin` or by using `gh repo view --json nameWithOwner`.
+7. Resolve the pull request target and prepare its template-backed body.
+   - Resolve the base repository separately from the push remote. A branch pushed to a fork normally targets the upstream repository.
    - Derive `head_branch` from `git branch --show-current`.
-   - Derive `base_branch` from the user request when specified; otherwise use the remote default branch, for example via `gh repo view --json defaultBranchRef`.
-   - If the branch is being pushed from a fork or the PR target differs from the remote that was just pushed, prefer `gh pr create` fallback because the connector PR creation flow expects one repository target and may not encode cross-repo head semantics cleanly.
-   - If connector-based PR creation cannot infer the repository or branch cleanly, fall back to `gh pr create --draft --fill --head $(git branch --show-current)`.
-   - Write the PR body to a temp file with real newlines when using CLI fallback so the markdown renders cleanly.
-8. Summarize the result with branch name, commit, PR target, validation, and anything the user still needs to confirm.
+   - Derive `head_owner` from the repository that received the push. For a cross-fork pull request, keep the head qualified as `<head-owner>:<head-branch>`.
+   - Derive `base_branch` from the user request when specified; otherwise use the target repository's default branch, for example via `gh repo view --json defaultBranchRef`.
+   - Verify that the target repository accepts pull requests before preparing the create call.
+   - Prefer GitHub's server-resolved `repository.pullRequestTemplates` GraphQL field, through the connector when available or `gh api graphql` otherwise. It accounts for repository precedence and inherited templates from a public `<owner>/.github` repository.
+   - If the effective template field is unavailable, inspect case-insensitively named `pull_request_template` files and `PULL_REQUEST_TEMPLATE/` subdirectories on the target's default branch in precedence order: `.github/`, the repository root, then `docs/`. If none applies, repeat the lookup in the public `<owner>/.github` repository.
+   - Resolve a canonical `pull_request_template` by `.github/`, root, then `docs/` precedence. Treat files inside a `PULL_REQUEST_TEMPLATE/` directory as explicit alternatives; use one when it clearly matches the change, and ask the user only when the intended alternative remains ambiguous.
+   - Preserve the selected template's headings, HTML comments, prompts, ordering, and checklists. Retrofit the intended PR description into it, fill every applicable section, and mark an optional section `N/A` only when that is honest.
+   - If no template applies, prepare a concise custom body that meets the PR body expectations below.
+   - Re-check the rendered title and body against the selected template immediately before creating the PR.
+8. Open a draft PR with the prepared body.
+   - Prefer the GitHub app from this plugin for PR creation after the push succeeds.
+   - Derive `repository_full_name` from the resolved base repository, not automatically from the push remote.
+   - For a user-owned fork, prefer `gh pr create` when the connector cannot encode cross-repository head semantics cleanly.
+   - For an organization-owned fork, do not use `gh --head <organization>:<branch>` because GitHub CLI does not support organization names there. Use a connector or REST creation path that accepts the explicit head repository and branch, or stop and explain the blocker if none is available.
+   - For a user-owned cross-fork pull request, fall back to `gh pr create --draft --repo <base-repository> --base <base-branch> --head <head-owner>:<head-branch> --title <title> --body-file <body-file>`. Omit `<head-owner>:` only for a same-repository head.
+   - Write the prepared PR body to a temp file with real newlines when using CLI fallback so the markdown renders cleanly. Use that same prepared content for connector-based creation.
+9. Summarize the result with branch name, commit, PR target, selected template or explicit no-template result, validation, and anything the user still needs to confirm.
 
 ## Write Safety
 
@@ -61,7 +72,9 @@ This workflow is hybrid:
 
 ## PR Body Expectations
 
-The PR description should use real Markdown prose and cover:
+Treat an applicable pull request template as the body contract. Do not replace it with a custom outline or discard a body the user already supplied; map the available information into the template while preserving its structure and instructions.
+
+When no template applies, use real Markdown prose and cover:
 
 - what changed
 - why it changed
